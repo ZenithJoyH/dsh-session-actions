@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-actions",
-  "version": "0.3.0",
-  "description": "DSH web plugin: session actions in the sidebar—mark unread, delete any non-running session directly (no archiving required). DSH Web 插件：会话操作——标为未读，直接删除任意未运行会话。",
+  "version": "0.3.1",
+  "description": "DSH web plugin: session actions in the sidebar—mark unread, delete idle sessions after the writer releases them. DSH Web 插件：会话操作——标为未读，直接删除已释放写锁的空闲会话。",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ZenithJoyH/dsh-session-actions.git"

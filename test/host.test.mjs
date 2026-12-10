@@ -157,30 +157,17 @@ function makeScoped(overrides = {}) {
   )
 }
 
-// ── unloads an idle resident Agent, then deletes ────────────────────────────
-
+// A resident writer remains fully usable when deletion is refused.
 {
-  let live = {
-    id: sessionId,
-    status: 'idle',
-    scope: {
-      dispose: async () => {
-        live = undefined
-      }
-    }
-  }
-  const agents = { get: (id) => (id === sessionId ? live : undefined) }
-  const scoped = makeScoped({ agents })
-  const result = await deleteSession(scoped, sessionId, {
-    sessionsRoot: sessions,
-    dshHome: home
-  })
-  assert.equal(result.removed, true)
-  assert.equal(live, undefined)
-  assert.deepEqual(scoped.cleaned, [
-    ['detach', sessionId],
-    ['unarchive', sessionId]
-  ])
+  await mkdir(dir, { recursive: true })
+  let disposed = false
+  const agent = { status: 'idle', scope: { dispose() { disposed = true } } }
+  const scoped = makeScoped({ agents: new Map([[sessionId, agent]]) })
+  await assert.rejects(deleteSession(scoped, sessionId, { sessionsRoot: sessions, dshHome: home }),
+    { status: 423, code: 'locked' })
+  assert.equal(disposed, false)
+  assert.deepEqual(scoped.cleaned, [])
+  await access(dir)
 }
 
 // ── detaches a live Session-store entry so the row cannot reappear ──────────
@@ -222,6 +209,18 @@ function makeScoped(overrides = {}) {
   await access(dir)
 }
 
+// A snapshot can disappear before acquiring the writer. Retry against fresh
+// storage state without detaching the live row.
+{
+  const stale = Object.assign(new Error('missing'), { name: 'SessionPersistenceNotFoundError' })
+  const store = new Map([[sessionId, { detach: () => store.delete(sessionId) }]])
+  const scoped = makeScoped({ sessions: { store }, persistence: { open: async () => { throw stale } } })
+  await assert.rejects(deleteSession(scoped, sessionId, { sessionsRoot: sessions, dshHome: home }),
+    { status: 409, code: 'busy' })
+  assert.ok(store.has(sessionId))
+  assert.deepEqual(scoped.cleaned, [])
+}
+
 // If the durable marker cannot be written, no log or registry state changes.
 {
   const alternateHome = join(home, 'blocked-marker')
@@ -236,33 +235,30 @@ function makeScoped(overrides = {}) {
   assert.deepEqual(scoped.cleaned, [])
 }
 
-// A concurrent request cannot quiesce or detach the same session twice.
+// Hold the writer through the atomic removal. A concurrent delete cannot enter.
 {
   const options = { sessionsRoot: sessions, dshHome: home }
-  let cancelled = 0
-  let detached = 0
-  let enterDispose
-  let finishDispose
-  const started = new Promise((resolve) => { enterDispose = resolve })
-  const release = new Promise((resolve) => { finishDispose = resolve })
-  const agent = {
-    status: 'idle',
-    cancel() { cancelled += 1 },
-    scope: { async dispose() { enterDispose(); await release } }
-  }
-  const store = new Map([[sessionId, { detach: () => { detached += 1 } }]])
-  const scoped = makeScoped({ agents: new Map([[sessionId, agent]]), sessions: { store } })
+  let entered, resume
+  const started = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { resume = resolve })
+  let closes = 0
+  const scoped = makeScoped({ persistence: {
+    async open() {
+      entered()
+      await gate
+      return { async close() {
+        closes++
+        await assert.rejects(access(dir), { code: 'ENOENT' })
+      } }
+    }
+  } })
   const first = deleteSession(scoped, sessionId, options)
   await started
   try {
     await assert.rejects(deleteSession(scoped, sessionId, options), { status: 409, code: 'busy' })
-    assert.equal(cancelled, 1)
-    assert.equal(detached, 0)
-  } finally {
-    finishDispose()
-    await first
-  }
-  assert.equal(detached, 1)
+  } finally { resume() }
+  await first
+  assert.equal(closes, 1)
 }
 
 // ── idempotent cleanup when the log is already gone ─────────────────────────
@@ -329,6 +325,7 @@ function mockResponse() {
 }
 
 {
+  await mkdir(dir, { recursive: true })
   const scoped = makeScoped()
   scoped.connection = { requestRejection: () => undefined }
   scoped.webServer = { register: () => () => {} }
