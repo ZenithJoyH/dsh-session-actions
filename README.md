@@ -2,7 +2,7 @@
 
 > 一个 [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) Web 插件：侧栏会话行上的**操作集合**——标为未读、永久删除会话（无需先归档）。
 >
-> A DSH Web plugin that puts **session actions** in the sidebar row menu: mark unread, and permanently delete a non-running session once its writer has released it.
+> A DSH Web plugin that puts **session actions** in the sidebar row menu: mark unread, and permanently delete a non-running session after confirmation, deferring log cleanup while the local idle agent holds the writer.
 
 原名 `dsh-archive-delete`；功能从“只删归档会话”扩展到“会话操作”后改为现名。旧版本的未读标记会自动迁移。
 
@@ -11,7 +11,7 @@
 DSH 的官方设计是「会话只能归档，永不删除」：归档只是把会话从列表里隐藏，日志仍然占着磁盘，也仍然能被搜索到。`dsh-session-actions` 补上这一个缺口：
 
 - 任意会话的「⋯」菜单都有「永久删除会话…」，**不需要先归档**；
-- 运行中的会话不允许删除；Host 会先取得独占写锁；
+- 运行中的会话需先停止。确认删除仍由本机持有的空闲会话后，它会先从侧栏移除。Host 取得独占写锁后自动清理日志，重启后也会继续。
 - Host 端先记录待清理状态，再删除日志目录、清理 Workspace 记账与归档集合；
 - 浏览器端弹出确认框，明确写出「不可撤销」。
 
@@ -22,7 +22,7 @@ DSH 的官方设计是「会话只能归档，永不删除」：归档只是把�
 | 功能 | 入口 | 作用范围 |
 |---|---|---|
 | 标为未读 / 标为已读 | 会话行「⋯」菜单 | 任意会话；行尾显示未读圆点 |
-| 永久删除会话… | 任意会话的「⋯」菜单 | 已释放写入权的空闲会话，**无需先归档** |
+| 永久删除会话… | 任意会话的「⋯」菜单 | 空闲会话，**无需先归档** |
 
 ### 关于「未读」
 
@@ -140,9 +140,10 @@ Host 路由 `POST /plugin/session-actions/delete`：
 - 复用 `ctx.connection.requestRejection()`：Host/Origin 围栏 + 浏览器会话认证，和官方 `/api` 同级；
 - 只接受 `POST`，请求体上限 64 KiB；
 - 只删除字符串 Session id，路径由后端同款 `projectKey` / `encodeSegment` 计算，并强制落在会话根目录内；
-- 正在跑的回合直接 `409 active` 拒绝；仍被驻留 Agent 持有的会话返回 `423 locked`，可以重启持有会话的 DSH 后直接从侧栏重试；
+- 正在跑的回合直接 `409 active` 拒绝；侧栏确认后，本机空闲 Agent 持锁的会话通过宿主的活动检查并归档，返回 `202 queued`。由其他实例占用时返回 `423 locked`；
 - 通过 `sessionPersistence.open(id, 'write')` 取得独占写锁，在持锁期间以原子重命名移走日志目录，再释放写锁并清理残留；
-- 待清理标记写入 `$DSH_HOME/storages/session_actions/pending-deletes/`，待日志和 registry 都清理后再移除；失败可在确认框重试，也可在 Host 重启后对原会话 ID 重试，不会在启动时自动删除；
+- 待清理标记写入 `$DSH_HOME/storages/session_actions/pending-deletes/`，待日志和 registry 都清理后再移除；失败可在确认框重试，也可在 Host 重启后对原会话 ID 重试，旧版失败标记不会触发自动删除；
+- 已明确确认的延迟请求单独存放在 `queued-deletes/`。后台在启动时和运行中检查，核对会话创建时间、归档状态及独占写锁后清理。
 - 同一进程内，同一存储根目录和会话 ID 只允许一个删除请求执行；并发请求在修改 Agent 或会话状态前返回 `409 busy`。
 
 它**不会**：

@@ -406,5 +406,83 @@ function mockResponse() {
   }
 }
 
+// A confirmed local idle writer is archived now and retired after release.
+// Foreign locks and archive activity refusals must never authorize a job.
+{
+  const options = { sessionsRoot: sessions, dshHome: home }
+  const owned = Object.assign(new Error('held'), { name: 'SessionAlreadyOwnedError' })
+  const header = { id: sessionId, cwd, createdAt: 123 }
+  const idle = { session: { id: sessionId, header }, status: 'idle' }
+  let owner
+  let held = true
+  let busy = false
+  const scoped = makeScoped({
+    agents: { get: () => owner },
+    registry: {
+      archivedSessionIds: [],
+      async archiveSession(id) {
+        if (busy) throw Object.assign(new Error('busy'), { name: 'WorkspaceActiveSessionError' })
+        this.archivedSessionIds = [id]
+      },
+    },
+    persistence: {
+      stat: async () => ({ header }),
+      open: async () => {
+        if (held) throw owned
+        return { header, close: async () => {} }
+      },
+    },
+  })
+  const queue = () => deleteSession(scoped, sessionId, options, { deferIfOwned: true })
+  const sweep = () => __test.sweepQueuedDeletes(scoped, options, () => false)
+  const queueRoot = join(home, 'storages', 'session_actions', 'queued-deletes')
+  const jobs = async () => (await readdir(queueRoot, { recursive: true }).catch(error => {
+    if (error.code === 'ENOENT') return []
+    throw error
+  })).filter(path => path.endsWith('.json'))
+  await mkdir(dir, { recursive: true })
+  await assert.rejects(queue(), { code: 'locked' })
+  owner = idle
+  busy = true
+  await assert.rejects(queue(), { code: 'active' })
+  assert.deepEqual(await jobs(), [])
+  busy = false
+  const handler = __test.makeHandler(scoped, options)
+  const res = mockResponse()
+  await handler(mockRequest('POST', { sessionId, deferIfOwned: true }), res)
+  assert.equal(res.status, 202)
+  assert.equal(JSON.parse(res.body).queued, true)
+  assert.equal((await jobs()).length, 1)
+  await sweep()
+  await access(dir)
+
+  // A restored row is no longer eligible, even after the writer releases it.
+  await scoped.registry.unarchiveSession(sessionId)
+  await sweep()
+  assert.deepEqual(await jobs(), [])
+  await access(dir)
+  await queue()
+  owner = undefined
+  held = false
+  header.createdAt++
+  await sweep()
+  await access(dir)
+  assert.deepEqual(await jobs(), [])
+
+  // Even another process holding the writer after archival delays removal.
+  owner = idle
+  held = true
+  await queue()
+  owner = undefined
+  await sweep()
+  await access(dir)
+  assert.equal((await jobs()).length, 1)
+  held = false
+  await sweep()
+  await assert.rejects(access(dir), { code: 'ENOENT' })
+  assert.deepEqual(await jobs(), [])
+  assert.deepEqual(scoped.registry.archivedSessionIds, [])
+}
+
 await rm(home, { recursive: true, force: true })
 console.log('host tests: ok')

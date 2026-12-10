@@ -165,7 +165,7 @@ run.then(() => {
   assert.equal(responses.length, 1)
   assert.equal(responses[0].url, '/plugin/session-actions/delete')
   assert.equal(responses[0].init.method, 'POST')
-  assert.deepEqual(JSON.parse(responses[0].init.body), { sessionId: 'session-1' })
+  assert.deepEqual(JSON.parse(responses[0].init.body), { sessionId: 'session-1', deferIfOwned: true })
 
   // closing while deleting is refused
   sandbox.fetch = async () => ({ ok: false, json: async () => ({ ok: false, code: 'active' }) })
@@ -173,9 +173,14 @@ run.then(() => {
   const failing = api.confirmDelete()
   api.closeDelete()
   assert.equal(api.getPending().phase, 'deleting')
-  failing.then(() => {
+  failing.then(async () => {
     assert.equal(api.getPending().phase, 'confirm')
     assert.equal(api.getPending().error, 'active')
+    sandbox.fetch = async () => ({ ok: true, json: async () => ({ ok: true, queued: true, removed: false }) })
+    await api.confirmDelete()
+    assert.equal(api.getPending().phase, 'queued')
+    api.closeDelete()
+    assert.equal(api.getPending(), null)
     console.log('client tests: ok')
   }).catch((error) => {
     console.error(error)
