@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-actions",
   "version": "0.3.2",
-  "description": "DSH web plugin: session actions in the sidebar—mark unread, delete idle sessions and finish held log cleanup after release. DSH Web 插件：会话操作——标为未读，删除空闲会话，写锁释放后自动完成日志清理。",
+  "description": "Mark sessions as read or unread from the DSH sidebar menu. 在 DSH 侧栏的会话菜单中，将会话标为已读或未读。",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ZenithJoyH/dsh-session-actions.git"
